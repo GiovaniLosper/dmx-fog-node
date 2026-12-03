@@ -1,6 +1,6 @@
 # DMX Fog Node: walkthrough
 
-> **Prototype.** Not yet compiled for or tested on real hardware. Bench test it fully before it goes
+> **Prototype.** Compiles for ESP32, but not yet tested on real hardware. Bench test it fully before it goes
 > anywhere near a set.
 
 ## 1. What it does
@@ -48,6 +48,8 @@ sheet. Fit the terminator across pins 2 and 3 at the far end of the cable.
 The switch reads **closed = armed**, so a broken wire reads as safe.
 
 ## 5. Load the firmware
+
+Compile checked on 3 December 2026 with arduino-cli 1.6.0, esp32 core 4.0.0, board **ESP32 Dev Module**.
 
 1. Install the Arduino IDE and the **esp32** boards package by Espressif.
 2. In `firmware/fog_node/`, copy `secrets.example.h` to `secrets.h` and set a password. The build
