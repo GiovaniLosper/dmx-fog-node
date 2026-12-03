@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DMX Fog Node</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1ee,#0f1412);--surface:light-dark(#fff,#171e1b);--sunken:light-dark(#f6f8f6,#121816);--ink:light-dark(#14201b,#e7eee9);--muted:light-dark(#5a6a63,#94a69d);--line:light-dark(#d9e0db,#28332e);--accent:light-dark(#0b6b4b,#4fd3a1);--on:light-dark(#fff,#06231a);--hot:light-dark(#c2412d,#ff8069);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);max-width:760px;margin:0 auto;padding:24px 16px;display:flex;flex-direction:column;gap:16px}
+h1{font-size:22px;letter-spacing:-.02em}h2{font-size:15px}p,small{color:var(--muted);font-size:13px}
+header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:14px}
+button{font:inherit;font-weight:600;cursor:pointer;border:1px solid transparent;border-radius:10px;padding:12px 18px;background:var(--accent);color:var(--on);transition:transform .1s ease-out}
+button:active{transform:scale(.97)}button:disabled{opacity:.4;cursor:default;transform:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+#stop{background:var(--hot);color:light-dark(#fff,#2b0800);font-size:22px;padding:22px;letter-spacing:.04em}
+.status{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.status strong{display:block;font-size:30px;letter-spacing:-.03em}.armed{border-color:var(--hot);box-shadow:0 0 0 1px var(--hot)}.armed strong{color:var(--hot)}
+label{display:grid;grid-template-columns:110px 1fr 64px;gap:12px;align-items:center;font-weight:600;font-size:13px}
+label output{text-align:right;font-variant-numeric:tabular-nums}input[type=range]{accent-color:var(--accent);width:100%}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>button{flex:1}
+.check{display:flex;gap:8px}
+button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
+canvas{width:100%;height:44px;background:#000;border-radius:10px}
+#message{min-height:1.5em;text-align:center}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><h1>DMX Fog Node</h1><p>Timed fog bursts and haze fan over DMX</p></header>
+<section id="demo" hidden><p><b>Demo mode.</b> A browser simulation: no hardware is connected.</p></section>
+<section id="status" class="status"><div><strong id="word">SAFE</strong><p id="hint">Outputs are off.</p></div><button id="arm" type="button">Take control and arm</button></section>
+<button id="stop" type="button">STOP <small style="color:inherit">space / esc</small></button>
+<section id="demoSwitch" hidden><label class="check"><input id="armSwitch" type="checkbox"> Simulated physical arm switch</label></section>
+<section><h2>Fog bursts</h2>
+<label>Output<input id="level" type="range" min="0" max="100" value="60" data-unit="%"><output></output></label>
+<label>Burst length<input id="length" type="range" min="1" max="10" value="3" data-unit=" s"><output></output></label>
+<label>Repeat every<input id="every" type="range" min="0" max="120" step="5" value="0" data-unit=" s" data-zero="once"><output></output></label>
+<div class="row"><button id="burst" type="button">Fire burst</button><button id="end" type="button" class="ghost">End bursts</button></div>
+<p>Bursts are capped at 10 s with at least 5 s rest between them.</p></section>
+<section><h2>Haze fan</h2><label>Speed<input id="fan" type="range" min="0" max="100" value="0" data-unit="%"><output></output></label></section>
+<p id="message" role="status"></p>
+<script>
+
+const $ = (id) => document.getElementById(id);
+const demo = location.protocol === "file:" || location.search.includes("demo");
+let token = 0, state = {}, online = true;
+
+async function send(path, data) {
+  if (demo) return simulate(path, data || {});
+  const options = data === undefined ? { signal: AbortSignal.timeout(1500) }
+    : { method: "POST", headers: { "X-FX": "1" }, body: new URLSearchParams(data), signal: AbortSignal.timeout(1500) };
+  const response = await fetch(path, options);
+  return { ok: response.ok, ...(await response.json()) };
+}
+async function call(path, data, refused) {
+  try {
+    const result = await send(path, data);
+    online = true;
+    if (path === "/api/arm" && result.ok) token = result.token;
+    if (path === "/api/stop" || !result.armed) token = 0;
+    state = result;
+    // Background polling must not wipe a refusal the operator needs to read.
+    const background = path === "/api/beat" || path === "/api/state";
+    if (!result.ok) $("message").textContent = refused || "";
+    else if (!background || $("message").textContent.startsWith("No link")) $("message").textContent = "";
+  } catch {
+    online = false;
+    token = 0;
+    $("message").textContent = "No link to the node. Use the physical stop.";
+  }
+  show();
+}
+const command = (path, data, refused) => call(path, { token, ...data }, refused);
+function showStatus() {
+  const mine = state.armed && token;
+  $("status").className = "status" + (state.armed ? " armed" : "");
+  $("word").textContent = !online ? "NO LINK" : state.armed ? "ARMED" : "SAFE";
+  $("hint").textContent = state.armed && !mine ? "Another device has control. Stop still works." : mine ? "This device has control." : "Outputs are off.";
+  $("arm").hidden = !!state.armed;
+}
+$("stop").onclick = () => { token = 0; call("/api/stop", {}); };
+document.addEventListener("keydown", (event) => {
+  if (event.code === "Space" || event.key === "Escape") { event.preventDefault(); $("stop").click(); }
+});
+document.querySelectorAll("input[type=range]").forEach((input) => {
+  const draw = () => { input.nextElementSibling.value = input.dataset.zero && input.value === "0" ? input.dataset.zero : input.value + input.dataset.unit; };
+  input.addEventListener("input", draw);
+  draw();
+});
+// Heartbeat: if this stops arriving, the node disarms itself.
+let polling = false;
+setInterval(async () => {
+  if (polling) return;
+  polling = true;
+  if (token) await command("/api/beat", {}, "Control was lost.");
+  else await call("/api/state");
+  polling = false;
+}, 500);
+$("demo").hidden = !demo;
+
+
+const sim = { armed: false, token: 0, last: 0, running: false, bursting: false, fan: 0, start: 0, end: -1e9, length: 0, every: 0 };
+function simTick() {
+  const now = Date.now(), sw = $("armSwitch").checked;
+  if (sim.armed && (!sw || now - sim.last > 2000)) sim.armed = false;
+  if (!sim.armed) { if (sim.bursting) sim.end = now; sim.running = sim.bursting = false; sim.fan = 0; }
+  if (sim.running && sim.bursting && now - sim.start >= sim.length) { sim.bursting = false; sim.end = now; if (!sim.every) sim.running = false; }
+  else if (sim.running && !sim.bursting && now - sim.start >= sim.every) { sim.bursting = true; sim.start = now; }
+}
+function simulate(path, d) {
+  simTick();
+  const now = Date.now(), mine = sim.armed && +d.token === sim.token;
+  let ok = true, fresh = 0;
+  if (path === "/api/arm") { ok = $("armSwitch").checked && !sim.armed; if (ok) { sim.armed = true; fresh = sim.token = 1 + Math.floor(Math.random() * 1e9); sim.last = now; } }
+  if (path === "/api/stop") { sim.armed = false; simTick(); }
+  if (path === "/api/beat") { ok = mine; if (ok) sim.last = now; }
+  if (path === "/api/burst") {
+    ok = mine && !sim.running && now - sim.end >= 5000 && (!+d.every || +d.every >= +d.length + 5000);
+    if (ok) Object.assign(sim, { running: true, bursting: true, start: now, length: +d.length, every: +d.every });
+  }
+  if (path === "/api/fan") { ok = mine; if (ok) sim.fan = +d.level; }
+  if (path === "/api/end") { ok = mine; if (ok) { if (sim.bursting) sim.end = now; sim.running = sim.bursting = false; } }
+  return { ok, armed: sim.armed, switch: $("armSwitch").checked, running: sim.running, bursting: sim.bursting, fan: sim.fan, token: fresh };
+}
+$("demoSwitch").hidden = !demo;
+function show() {
+  showStatus();
+  if (state.armed && token && state.bursting) $("hint").textContent = "FOG BURST RUNNING";
+  if (!state.armed && state.switch === false) $("hint").textContent = "Physical arm switch is off.";
+  $("arm").disabled = !state.switch;
+  const mine = !!(state.armed && token);
+  $("burst").disabled = !mine || state.running;
+  $("end").disabled = !mine || !state.running;
+  $("fan").disabled = !mine;
+  if (!mine) { $("fan").value = 0; $("fan").dispatchEvent(new Event("input")); }
+}
+$("arm").onclick = () => call("/api/arm", {}, "Could not arm. Check the physical switch.");
+$("burst").onclick = () => command("/api/burst", { level: $("level").value, length: $("length").value * 1000, every: $("every").value * 1000 }, "Refused. Wait 5 s after a burst, and repeat no faster than length + 5 s.");
+$("end").onclick = () => command("/api/end", {});
+$("fan").onchange = () => command("/api/fan", { level: $("fan").value });
+call("/api/state");
+
+</script>
+</body>
+</html>
